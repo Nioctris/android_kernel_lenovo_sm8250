@@ -1137,8 +1137,14 @@ static int dp_display_usbpd_configure_cb(struct device *dev)
 	if (!dp->debug->sim_mode && !dp->parser->no_aux_switch
 	    && !dp->parser->gpio_aux_switch) {
 		rc = dp->aux->aux_switch(dp->aux, true, dp->hpd->orientation);
+		/*
+		 * The TB-9707F FSA4480 does not answer on I2C, on stock
+		 * either; the stock kernel never programs it. Carry on, a
+		 * misrouted AUX only times out.
+		 */
 		if (rc)
-			goto end;
+			DP_WARN("aux switch failed (%d), continuing\n", rc);
+		rc = 0;
 	}
 
 	mutex_lock(&dp->session_lock);
@@ -1506,6 +1512,15 @@ static void dp_display_connect_work(struct work_struct *work)
 
 	if (!dp->hpd->hpd_high) {
 		DP_WARN("Sink disconnected\n");
+		return;
+	}
+
+	/*
+	 * Without host_init the DP clocks and PHY are off, and the AUX
+	 * access in hpd_high hangs the bus until the SoC resets.
+	 */
+	if (!dp_display_state_is(DP_STATE_CONFIGURED)) {
+		DP_WARN("HPD high before the host is configured\n");
 		return;
 	}
 
