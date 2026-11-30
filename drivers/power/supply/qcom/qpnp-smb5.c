@@ -1768,11 +1768,40 @@ static enum power_supply_property smb5_batt_props[] = {
 static int smb5_vote_bypass(struct smb_charger *chg, const char *voter,
 			    bool bypass)
 {
+	int rc;
+
 	if (!chg->cp_disable_votable)
 		chg->cp_disable_votable = find_votable("CP_DISABLE");
-	if (chg->cp_disable_votable)
-		vote(chg->cp_disable_votable, voter, bypass, 0);
-	return vote(chg->chg_disable_votable, voter, bypass, 0);
+	/*
+	 * Without the pumps' votable a bypass would only stop the main
+	 * charger while the pumps keep charging: refuse it, so the caller
+	 * sees the failure instead of a bypass that is not there.
+	 */
+	if (!chg->cp_disable_votable) {
+		if (bypass)
+			return -EAGAIN;
+	} else {
+		rc = vote(chg->cp_disable_votable, voter, bypass, 0);
+		if (rc < 0 && bypass)
+			return rc;
+	}
+
+	rc = vote(chg->chg_disable_votable, voter, bypass, 0);
+	if (rc < 0 && bypass && chg->cp_disable_votable)
+		/* Do not leave the pumps off for a bypass that failed. */
+		vote(chg->cp_disable_votable, voter, false, 0);
+	return rc;
+}
+
+/* A bypass counts only when both paths carry the vote. */
+static bool smb5_bypass_voted(struct smb_charger *chg, const char *voter)
+{
+	if (!get_client_vote(chg->chg_disable_votable, voter))
+		return false;
+	if (!chg->cp_disable_votable)
+		chg->cp_disable_votable = find_votable("CP_DISABLE");
+	return chg->cp_disable_votable &&
+		get_client_vote(chg->cp_disable_votable, voter);
 }
 
 #define DEBUG_ACCESSORY_TEMP_DECIDEGC	250
@@ -1923,12 +1952,10 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 				POWER_SUPPLY_PROP_TIME_TO_FULL_NOW, val);
 		break;
 	case POWER_SUPPLY_PROP_BATTERY_CHARGING_ENABLED:
-		val->intval = !get_client_vote(chg->chg_disable_votable,
-						 BYPASS_VOTER);
+		val->intval = !smb5_bypass_voted(chg, BYPASS_VOTER);
 		break;
 	case POWER_SUPPLY_PROP_BYPASS_CHARGING:
-		val->intval = get_client_vote(chg->chg_disable_votable,
-					      USER_BYPASS_VOTER);
+		val->intval = smb5_bypass_voted(chg, USER_BYPASS_VOTER);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CURRENT_LIMIT:
 		val->intval = is_client_vote_enabled(chg->fcc_votable,

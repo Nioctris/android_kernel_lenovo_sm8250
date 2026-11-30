@@ -71,6 +71,8 @@ struct step_chg_info {
 	struct jeita_fv_cfg	*jeita_fv_config;
 
 	struct votable		*chg_disable_votable;
+
+	struct votable		*cp_disable_votable;
 	struct votable		*fcc_votable;
 	struct votable		*fv_votable;
 	struct votable		*usb_icl_votable;
@@ -798,6 +800,8 @@ static int handle_jeita(struct step_chg_info *chip)
 	if (!chip->sw_jeita_enable || !chip->sw_jeita_cfg_valid) {
 		if (chip->chg_disable_votable)
 			vote(chip->chg_disable_votable, JEITA_VOTER, false, 0);
+		if (chip->cp_disable_votable)
+			vote(chip->cp_disable_votable, JEITA_VOTER, false, 0);
 		if (chip->fcc_votable)
 			vote(chip->fcc_votable, JEITA_VOTER, false, 0);
 		if (chip->fv_votable)
@@ -825,17 +829,6 @@ static int handle_jeita(struct step_chg_info *chip)
 		return rc;
 	}
 
-	/* The Lenovo profile also stops charging at the outer limits. */
-	if (chip->jeita_fcc_30w_valid) {
-		if (!chip->chg_disable_votable)
-			chip->chg_disable_votable = find_votable("CHG_DISABLE");
-		if (!chip->chg_disable_votable)
-			return -EINVAL;
-		vote(chip->chg_disable_votable, JEITA_VOTER,
-		     pval.intval <= JEITA_CHARGE_TEMP_MIN ||
-		     pval.intval >= JEITA_CHARGE_TEMP_MAX, 0);
-	}
-
 	rc = get_val(jeita_fcc_ranges(chip),
 			chip->jeita_fcc_config->param.rise_hys,
 			chip->jeita_fcc_config->param.fall_hys,
@@ -845,6 +838,33 @@ static int handle_jeita(struct step_chg_info *chip)
 			&fcc_ua);
 	if (rc < 0)
 		fcc_ua = 0;
+
+	/*
+	 * The Lenovo profile also stops charging at the outer limits, and
+	 * when the temperature is outside every range. Both paths feed the
+	 * battery: the main charger (CHG_DISABLE) and the SMB1396 charge
+	 * pumps (CP_DISABLE), which do not follow CHG_DISABLE. A failed
+	 * lookup must not lift the limit either: dropping the FCC vote
+	 * would restore the full current.
+	 */
+	if (chip->jeita_fcc_30w_valid) {
+		bool cutoff = rc < 0 ||
+			pval.intval <= JEITA_CHARGE_TEMP_MIN ||
+			pval.intval >= JEITA_CHARGE_TEMP_MAX;
+
+		if (!chip->chg_disable_votable)
+			chip->chg_disable_votable = find_votable("CHG_DISABLE");
+		if (!chip->chg_disable_votable)
+			return -EINVAL;
+		if (!chip->cp_disable_votable)
+			chip->cp_disable_votable = find_votable("CP_DISABLE");
+
+		vote(chip->chg_disable_votable, JEITA_VOTER, cutoff, 0);
+		if (chip->cp_disable_votable)
+			vote(chip->cp_disable_votable, JEITA_VOTER, cutoff, 0);
+		else if (cutoff)
+			pr_err("JEITA cutoff: CP_DISABLE not found\n");
+	}
 
 	if (!chip->fcc_votable)
 		chip->fcc_votable = find_votable("FCC");

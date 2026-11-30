@@ -1000,6 +1000,14 @@ static int pl_fcc_vote_callback(struct votable *votable, void *data,
 			vote(chip->cp_disable_votable, FCC_VOTER,
 			     (cp_fcc_ua < (2 * pval.intval)), 0);
 		}
+	} else if (chip->cp_disable_votable) {
+		/*
+		 * Nothing is left for the pumps (FCC is 0, or the main
+		 * charger's forced share takes it all): stop them instead of
+		 * leaving the last vote, which may still let them run at
+		 * their minimum input current.
+		 */
+		vote(chip->cp_disable_votable, FCC_VOTER, true, 0);
 	}
 
 	if (chip->pl_mode != POWER_SUPPLY_PL_NONE) {
