@@ -870,7 +870,15 @@ static void dp_display_host_init(struct dp_display_private *dp)
 	reset = dp->debug->sim_mode ? false :
 		(!dp->hpd->multi_func || !dp->hpd->peer_usb_comm);
 
-	dp->power->init(dp->power, flip);
+	/*
+	 * Without the regulators, clocks and PHY the AUX block hangs the bus
+	 * on first access: stay uninitialized, so host_ready and connect_work
+	 * leave the hardware alone. The next configure or HPD event retries.
+	 */
+	if (dp->power->init(dp->power, flip)) {
+		DP_ERR("power init failed, host not initialized\n");
+		return;
+	}
 	dp->hpd->host_init(dp->hpd, &dp->catalog->hpd);
 	dp->ctrl->init(dp->ctrl, flip, reset);
 	enable_irq(dp->irq);
@@ -1002,6 +1010,13 @@ static int dp_display_process_hpd_high(struct dp_display_private *dp)
 			dp_display_state_is(DP_STATE_CONFIGURED)) {
 		dp_display_host_init(dp);
 		dp_display_state_remove(DP_STATE_SRC_PWRDN);
+	}
+
+	/* host_init failed: no AUX access without clocks and PHY. */
+	if (!dp_display_state_is(DP_STATE_INITIALIZED)) {
+		dp_display_state_remove(DP_STATE_CONNECTED);
+		rc = -EIO;
+		goto end;
 	}
 
 	dp_display_host_ready(dp);
@@ -1517,10 +1532,15 @@ static void dp_display_connect_work(struct work_struct *work)
 
 	/*
 	 * Without host_init the DP clocks and PHY are off, and the AUX
-	 * access in hpd_high hangs the bus until the SoC resets.
+	 * access in hpd_high hangs the bus until the SoC resets. CONFIGURED
+	 * is set before host_init runs, and host_init can fail, so check
+	 * that the host actually came up. After a source power down,
+	 * hpd_high brings the host up itself and checks again.
 	 */
-	if (!dp_display_state_is(DP_STATE_CONFIGURED)) {
-		DP_WARN("HPD high before the host is configured\n");
+	if (!dp_display_state_is(DP_STATE_CONFIGURED) ||
+	    (!dp_display_state_is(DP_STATE_INITIALIZED) &&
+	     !dp_display_state_is(DP_STATE_SRC_PWRDN))) {
+		DP_WARN("HPD high before the host is initialized\n");
 		return;
 	}
 
