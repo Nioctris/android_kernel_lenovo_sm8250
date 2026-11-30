@@ -46,6 +46,8 @@ void nvt_lenovo_report(int32_t unused, uint32_t x, uint32_t y, int8_t tilt_x,
 int nvt_gesture_switch(struct input_dev *dev, unsigned int type,
 		       unsigned int code, int value);
 bool nvt_lenovo_gesture_armed(void);
+void nvt_lenovo_gesture_set(bool enable);
+void nvt_ts_gesture_disarm(void);
 void nvt_lenovo_hall_start(void);
 void nvt_lenovo_hall_stop(void);
 void nvt_lenovo_pm_resume(void);

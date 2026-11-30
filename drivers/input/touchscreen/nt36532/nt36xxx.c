@@ -2365,6 +2365,36 @@ Description:
 return:
 	Executive outcomes. 0---succeed.
 *******************************************************/
+/*
+ * Double-tap wake switched off with the screen already off: the
+ * controller still scans and the IRQ still wakes the system. Put it in
+ * deep sleep now instead of at the next screen off. Switching it on
+ * takes effect at the next screen off: the controller has to be awake to
+ * enter gesture mode.
+ */
+void nvt_ts_gesture_disarm(void)
+{
+	uint8_t buf[2] = {EVENT_MAP_HOST_CMD, 0x11};
+
+	nvt_lenovo_hall_stop();
+
+	mutex_lock(&ts->lock);
+	if (!bTouchIsAwake) {
+		CTP_SPI_WRITE(ts->client, buf, 2);
+		if (ts->irq_wake_enabled) {
+			disable_irq_wake(ts->client->irq);
+			ts->irq_wake_enabled = false;
+		}
+		/* nosync: the IRQ thread takes ts->lock. */
+		if (ts->irq_enabled) {
+			disable_irq_nosync(ts->client->irq);
+			ts->irq_enabled = false;
+		}
+		NVT_LOG("double-tap wake disarmed while asleep\n");
+	}
+	mutex_unlock(&ts->lock);
+}
+
 static int32_t nvt_ts_suspend(struct device *dev)
 {
 	uint8_t buf[2] = {EVENT_MAP_HOST_CMD, 0};
@@ -2378,7 +2408,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	/* Double-tap wake needs the keyboard cover open. */
 	gesture = nvt_lenovo_gesture_armed();
 
-	if (!nvt_gesture_flag)
+	if (!gesture)
 		nvt_irq_enable(false);
 
 #if NVT_TOUCH_ESD_PROTECT

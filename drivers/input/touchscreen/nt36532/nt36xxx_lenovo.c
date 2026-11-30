@@ -584,15 +584,8 @@ int nvt_gesture_switch(struct input_dev *dev, unsigned int type,
 {
 	NVT_LOG("%s:start\n", __func__);
 
-	if (type == EV_SYN && code == SYN_CONFIG) {
-		if (value == 1) {
-			nvt_gesture_flag = 1;
-			NVT_LOG("gesture enabled:%d", 1);
-		} else if (value == 0) {
-			nvt_gesture_flag = 0;
-			NVT_LOG("gesture disabled:%d", 0);
-		}
-	}
+	if (type == EV_SYN && code == SYN_CONFIG && (value == 0 || value == 1))
+		nvt_lenovo_gesture_set(value);
 
 	return 0;
 }
@@ -643,6 +636,17 @@ static void nvt_hall_check_func(struct work_struct *work)
 
 	queue_delayed_work(nvt_hall_check_wq, &nvt_hall_check_work,
 			   msecs_to_jiffies(NVT_HALL_CHECK_PERIOD_MS));
+}
+
+/* The switch from the HAL or /proc; switching off applies at once. */
+void nvt_lenovo_gesture_set(bool enable)
+{
+	bool was = nvt_gesture_flag;
+
+	nvt_gesture_flag = enable;
+	NVT_LOG("gesture %s\n", enable ? "enabled" : "disabled");
+	if (was && !enable && !bTouchIsAwake)
+		nvt_ts_gesture_disarm();
 }
 
 /* Screen off: whether to arm double-tap wake (the cover must be open). */
@@ -703,7 +707,7 @@ static ssize_t gesture_control_write(struct file *file,
 		return 0;
 	if (get_user(c, buf))
 		return -EFAULT;
-	nvt_gesture_flag = (c == '1');
+	nvt_lenovo_gesture_set(c == '1');
 
 	return count;
 }
