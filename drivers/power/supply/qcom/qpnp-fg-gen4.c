@@ -4468,6 +4468,34 @@ ATTRIBUTE_GROUPS(fg);
 
 /* All power supply functions here */
 
+/*
+ * The TB-9707F has a TI BQ27541 gauge on the 6550 mAh battery, while this
+ * FG runs a Qualcomm reference profile (3600 mAh): its state of charge is
+ * off by several percent and its hold-at-full keeps 100% far too long.
+ * Lenovo's kernel takes the capacity from the BQ27541 and falls back to
+ * the FG; do the same. The FG still drives the charger logic.
+ */
+static struct power_supply *fg_gen4_bq_psy;
+
+static int fg_gen4_get_bq_capacity(int *val)
+{
+	union power_supply_propval pval = {0, };
+	int rc;
+
+	if (!fg_gen4_bq_psy)
+		fg_gen4_bq_psy = power_supply_get_by_name("bq27541-0");
+	if (!fg_gen4_bq_psy)
+		return -ENODEV;
+
+	rc = power_supply_get_property(fg_gen4_bq_psy,
+			POWER_SUPPLY_PROP_CAPACITY, &pval);
+	if (rc < 0 || pval.intval < 0 || pval.intval > 100)
+		return rc < 0 ? rc : -EINVAL;
+
+	*val = pval.intval;
+	return 0;
+}
+
 static int fg_psy_get_property(struct power_supply *psy,
 				       enum power_supply_property psp,
 				       union power_supply_propval *pval)
@@ -4479,6 +4507,9 @@ static int fg_psy_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CAPACITY:
+		/* As on stock: the TI gauge first, this FG as a fallback. */
+		if (!fg_gen4_get_bq_capacity(&pval->intval))
+			break;
 		rc = fg_gen4_get_prop_capacity(fg, &pval->intval);
 		break;
 	case POWER_SUPPLY_PROP_REAL_CAPACITY:
