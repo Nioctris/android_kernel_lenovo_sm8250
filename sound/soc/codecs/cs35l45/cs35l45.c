@@ -722,7 +722,11 @@ static int cs35l45_set_dapm_route_mode(struct cs35l45_private *cs35l45,
 	return 0;
 }
 
-static const char * const gain_texts[] = {"10dB", "13dB", "16dB", "19dB"};
+/*
+ * Named as in Lenovo's Cirrus module: the stock mixer_paths set "dB_19" on
+ * the speaker path, and any other name leaves the amps at 10 dB.
+ */
+static const char * const gain_texts[] = {"dB_10", "dB_13", "dB_16", "dB_19"};
 static const unsigned int gain_values[] = {0x00, 0x01, 0x02, 0x03};
 static SOC_VALUE_ENUM_SINGLE_DECL(gain_enum, CS35L45_AMP_GAIN,
 			CS35L45_AMP_GAIN_PCM_SHIFT,
