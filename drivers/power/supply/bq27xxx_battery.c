@@ -1866,6 +1866,23 @@ static void bq27xxx_external_power_changed(struct power_supply *psy)
 	mod_delayed_work(system_wq, &di->work, HZ / 2);
 }
 
+#define BQ27541_REG_FAC 0x0e
+
+static ssize_t charge_full_available_show(struct device *dev,
+					  struct device_attribute *attr,
+					  char *buf)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
+	int fac = di->bus.read(di, BQ27541_REG_FAC, false);
+
+	if (fac < 0)
+		return fac;
+
+	return sprintf(buf, "%d\n", fac * 1000);
+}
+static DEVICE_ATTR_RO(charge_full_available);
+
 int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
 {
 	struct power_supply_desc *psy_desc;
@@ -1902,6 +1919,10 @@ int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
 		return PTR_ERR(di->bat);
 	}
 
+	if (di->chip == BQ27541 &&
+	    device_create_file(&di->bat->dev, &dev_attr_charge_full_available))
+		dev_warn(di->dev, "failed to create charge_full_available\n");
+
 	bq27xxx_battery_settings(di);
 	bq27xxx_battery_update(di);
 
@@ -1926,6 +1947,9 @@ void bq27xxx_battery_teardown(struct bq27xxx_device_info *di)
 
 	cancel_delayed_work_sync(&di->work);
 
+	if (di->chip == BQ27541)
+		device_remove_file(&di->bat->dev,
+				   &dev_attr_charge_full_available);
 	power_supply_unregister(di->bat);
 	mutex_destroy(&di->lock);
 }
