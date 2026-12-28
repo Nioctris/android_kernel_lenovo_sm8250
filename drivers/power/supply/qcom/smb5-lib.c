@@ -1936,6 +1936,108 @@ int smblib_get_prop_batt_present(struct smb_charger *chg,
 	return rc;
 }
 
+/*
+ * TB-9707F: with a charger connected the BQ27541 divides by a full capacity
+ * of about 4200-4500 mAh, although the battery holds about 5500 mAh, and
+ * reports 99% at three quarters of the charge. Its charge counter is right.
+ * Remember the charge at which charging completed and derive the level from
+ * it. GAUGE_RESERVE_UAH is what the counter still reads when the gauge
+ * reports 0% under load. Measured on one tablet with 667 cycles.
+ */
+#define GAUGE_NAME			"bq27541-0"
+#define GAUGE_RESERVE_UAH		160000
+#define CHARGE_FULL_MIN_UAH		2000000
+#define CHARGE_FULL_MAX_UAH		8000000
+/* Below this, charging ended at a voltage reduced for the temperature */
+#define CHARGE_FULL_MIN_UV		4330000
+
+int smblib_set_charge_full_measured(struct smb_charger *chg, int uah)
+{
+	if (uah && (uah < CHARGE_FULL_MIN_UAH || uah > CHARGE_FULL_MAX_UAH))
+		return -EINVAL;
+
+	chg->charge_full_measured_uah = uah;
+	return 0;
+}
+
+/* Replaces the level of the gauge in @val once a full charge is known. */
+static void smblib_measured_capacity(struct smb_charger *chg,
+				     union power_supply_propval *val)
+{
+	union power_supply_propval now = {0, }, uv = {0, }, done = {0, };
+	int full, level;
+
+	if (!chg->gauge_psy)
+		chg->gauge_psy = power_supply_get_by_name(GAUGE_NAME);
+	if (!chg->gauge_psy)
+		return;
+
+	if (power_supply_get_property(chg->gauge_psy,
+				POWER_SUPPLY_PROP_CHARGE_NOW, &now) < 0 ||
+	    power_supply_get_property(chg->gauge_psy,
+				POWER_SUPPLY_PROP_VOLTAGE_NOW, &uv) < 0 ||
+	    smblib_get_prop_batt_charge_done(chg, &done) < 0) {
+		/* A failed read must not make the level jump. */
+		if (chg->measured_capacity > 0 && val->intval > 0)
+			val->intval = chg->measured_capacity;
+		return;
+	}
+
+	if (!done.intval) {
+		chg->charge_full_latched = false;
+	} else if (uv.intval >= CHARGE_FULL_MIN_UV) {
+		if (!chg->charge_full_latched &&
+		    !smblib_set_charge_full_measured(chg, now.intval))
+			chg->charge_full_latched = true;
+		val->intval = 100;
+		chg->measured_capacity = 100;
+		return;
+	}
+
+	full = chg->charge_full_measured_uah;
+	/* The gauge also watches the voltage: its 0% means empty. */
+	if (!full || val->intval == 0) {
+		chg->measured_capacity = 0;
+		return;
+	}
+
+	level = DIV_ROUND_CLOSEST((now.intval - GAUGE_RESERVE_UAH) / 1000 * 100,
+				  (full - GAUGE_RESERVE_UAH) / 1000);
+	val->intval = clamp(level, 1, 100);
+	chg->measured_capacity = val->intval;
+}
+
+/*
+ * The gauge in the PMIC runs on a generic 3600 mAh profile, so its capacity,
+ * charge counter and cycle count do not describe this battery. Take them from
+ * the BQ27541 and use the PMIC only when that gauge is missing.
+ */
+int smblib_get_prop_from_gauge(struct smb_charger *chg,
+			       enum power_supply_property psp,
+			       union power_supply_propval *val)
+{
+	if (!chg->gauge_psy)
+		chg->gauge_psy = power_supply_get_by_name(GAUGE_NAME);
+	if (!chg->gauge_psy)
+		return smblib_get_prop_from_bms(chg, psp, val);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		psp = POWER_SUPPLY_PROP_CHARGE_NOW;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		if (chg->charge_full_measured_uah) {
+			val->intval = chg->charge_full_measured_uah;
+			return 0;
+		}
+		break;
+	default:
+		break;
+	}
+
+	return power_supply_get_property(chg->gauge_psy, psp, val);
+}
+
 int smblib_get_prop_batt_capacity(struct smb_charger *chg,
 				  union power_supply_propval *val)
 {
@@ -1947,6 +2049,8 @@ int smblib_get_prop_batt_capacity(struct smb_charger *chg,
 	}
 
 	rc = smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_CAPACITY, val);
+	if (!rc)
+		smblib_measured_capacity(chg, val);
 
 	return rc;
 }

@@ -1754,6 +1754,7 @@ static enum power_supply_property smb5_batt_props[] = {
 	POWER_SUPPLY_PROP_BATTERY_CHARGING_ENABLED,
 	POWER_SUPPLY_PROP_BYPASS_CHARGING,
 	POWER_SUPPLY_PROP_CHARGE_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_FULL_MEASURED,
 };
 
 #define BYPASS_VOTER			"BYPASS_VOTER"
@@ -1915,11 +1916,11 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		val->intval = 0;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		rc = smblib_get_prop_from_bms(chg,
+		rc = smblib_get_prop_from_gauge(chg,
 				POWER_SUPPLY_PROP_CHARGE_COUNTER, val);
 		break;
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
-		rc = smblib_get_prop_from_bms(chg,
+		rc = smblib_get_prop_from_gauge(chg,
 				POWER_SUPPLY_PROP_CYCLE_COUNT, val);
 		break;
 	case POWER_SUPPLY_PROP_RECHARGE_SOC:
@@ -1937,14 +1938,14 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 					chg->qnovo_disable_votable);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		rc = smblib_get_prop_from_bms(chg,
+		rc = smblib_get_prop_from_gauge(chg,
 				POWER_SUPPLY_PROP_CHARGE_FULL, val);
 		break;
 	case POWER_SUPPLY_PROP_FORCE_RECHARGE:
 		val->intval = 0;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
-		rc = smblib_get_prop_from_bms(chg,
+		rc = smblib_get_prop_from_gauge(chg,
 				POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN, val);
 		break;
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
@@ -1962,6 +1963,9 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 						     USER_FCC_LIMIT_VOTER) ?
 			get_client_vote(chg->fcc_votable,
 					USER_FCC_LIMIT_VOTER) : 0;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL_MEASURED:
+		val->intval = chg->charge_full_measured_uah;
 		break;
 	case POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE:
 		val->intval = chg->fcc_stepper_enable;
@@ -2071,6 +2075,10 @@ static int smb5_batt_set_prop(struct power_supply *psy,
 		rc = vote(chg->fcc_votable, USER_FCC_LIMIT_VOTER,
 			  val->intval > 0, val->intval);
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL_MEASURED:
+		/* Userspace restores the value of the previous boot. */
+		rc = smblib_set_charge_full_measured(chg, val->intval);
+		break;
 	case POWER_SUPPLY_PROP_RECHARGE_SOC:
 		rc = smblib_set_prop_rechg_soc_thresh(chg, val);
 		break;
@@ -2110,6 +2118,7 @@ static int smb5_batt_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_BATTERY_CHARGING_ENABLED:
 	case POWER_SUPPLY_PROP_BYPASS_CHARGING:
 	case POWER_SUPPLY_PROP_CHARGE_CURRENT_LIMIT:
+	case POWER_SUPPLY_PROP_CHARGE_FULL_MEASURED:
 		return 1;
 	default:
 		break;

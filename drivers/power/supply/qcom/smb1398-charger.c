@@ -318,6 +318,7 @@ struct smb1398_chip {
 	struct power_supply	*div2_cp_slave_psy;
 	struct power_supply	*pre_regulator_psy;
 	struct power_supply	*batt_psy;
+	struct power_supply	*bms_psy;
 	struct power_supply	*usb_psy;
 	struct power_supply	*dc_psy;
 	struct notifier_block	nb;
@@ -1261,10 +1262,16 @@ static bool is_cutoff_soc_reached(struct smb1398_chip *chip)
 	int rc;
 	union power_supply_propval pval = {0};
 
-	if (!chip->batt_psy)
+	/*
+	 * The cutoff was tuned for the level of the gauge, which "bms" passes
+	 * on. The "battery" level is corrected and lower while charging.
+	 */
+	if (!chip->bms_psy)
+		chip->bms_psy = power_supply_get_by_name("bms");
+	if (!chip->bms_psy)
 		goto err;
 
-	rc = power_supply_get_property(chip->batt_psy,
+	rc = power_supply_get_property(chip->bms_psy,
 			POWER_SUPPLY_PROP_CAPACITY, &pval);
 	if (rc < 0) {
 		dev_err(chip->dev, "Couldn't get battery soc, rc=%d\n", rc);
