@@ -260,6 +260,7 @@ struct aw869x {
 	struct qti_hap_config config;
 	struct qti_hap_play_info play;
 	struct qti_hap_effect *predefined;
+	bool builtin_effects; /* TB-9707F, see aw869x_effect_seq */
 	struct qti_hap_effect constant;
 	struct regulator *vdd_supply;
 	struct hrtimer stop_timer;

@@ -1314,6 +1314,54 @@ static int aw869x_haptic_rtp_init(struct aw869x *aw869x)
 	return 0;
 }
 
+/*
+ * Lenovo TB-9707F: the stock device tree describes no effects, so map the
+ * Android ones (click, double click, tick, thud, pop, heavy click) to the
+ * waveforms of haptic_ram.bin here. Stock loops waveform 10, one period of
+ * the 170 Hz resonance, for long vibrations and plays 1 for short ones.
+ */
+#define AW869X_TB9707F_EFFECTS 6
+#define AW869X_TB9707F_WAVES 14
+#define AW869X_TB9707F_LOOP_SEQ 10
+#define AW869X_TB9707F_SHORT_MS 30
+#define AW869X_TB9707F_LEVEL_MIN 0x10
+
+static u8 aw869x_effect_seq[AW869X_TB9707F_EFFECTS] = { 1, 4, 9, 7, 3, 5 };
+module_param_array_named(effect_seq, aw869x_effect_seq, byte, NULL, 0644);
+MODULE_PARM_DESC(effect_seq, "TB-9707F: waveform (1-14) of each effect");
+
+/* Length of each waveform of haptic_ram.bin at 24 kHz, rounded up */
+static const u8 aw869x_wave_ms[AW869X_TB9707F_WAVES] = {
+	10, 25, 12, 41, 15, 10, 36, 13, 9, 6, 10, 6, 28, 28
+};
+
+static u8 aw869x_builtin_seq(int effect_id)
+{
+	/* sysfs can set any effect_id */
+	if (effect_id < 0 || effect_id >= AW869X_TB9707F_EFFECTS)
+		effect_id = 0;
+	return clamp_t(u8, READ_ONCE(aw869x_effect_seq[effect_id]), 1,
+		       AW869X_TB9707F_WAVES);
+}
+
+/* Force-feedback magnitude (0-0x7fff) to the chip's 0-0x80 */
+static u8 aw869x_magnitude_to_level(struct aw869x *aw869x, int magnitude)
+{
+	if (aw869x->builtin_effects) {
+		if (magnitude <= 0)
+			return 0;
+		return AW869X_TB9707F_LEVEL_MIN +
+		       min(magnitude, 0x7FFF) *
+			       (0x80 - AW869X_TB9707F_LEVEL_MIN) / 0x7FFF;
+	}
+
+	if (magnitude >= 0x7FFF)
+		return 0x80; /*128*/
+	if (magnitude <= 0x3FFF)
+		return 0x1E; /*30*/
+	return max((magnitude - 16383) / 128, 0x1E);
+}
+
 static int16_t aw869x_haptic_effect_strength(struct aw869x *aw869x)
 {
 	aw_dbg("%s enter\n", __func__);
@@ -1334,14 +1382,8 @@ static int16_t aw869x_haptic_effect_strength(struct aw869x *aw869x)
 		break;
 	}
 #else
-	if (aw869x->play.vmax_mv >= 0x7FFF)
-		aw869x->level = 0x80; /*128*/
-	else if (aw869x->play.vmax_mv <= 0x3FFF)
-		aw869x->level = 0x1E; /*30*/
-	else
-		aw869x->level = (aw869x->play.vmax_mv - 16383) / 128;
-	if (aw869x->level < 0x1E)
-		aw869x->level = 0x1E; /*30*/
+	aw869x->level = aw869x_magnitude_to_level(aw869x,
+						  aw869x->play.vmax_mv);
 #endif
 
 	aw_info("%s: aw869x->level =0x%x\n", __func__, aw869x->level);
@@ -1360,12 +1402,16 @@ static int aw869x_haptic_play_effect_seq(struct aw869x *aw869x,
 
 	if (flag) {
 		if (aw869x->activate_mode == AW869X_HAPTIC_ACTIVATE_RAM_MODE) {
-			aw869x_haptic_set_wav_seq(aw869x, 0x00,
-						  (char)aw869x->effect_id + 1);
+			aw869x_haptic_set_wav_seq(
+				aw869x, 0x00,
+				aw869x->builtin_effects ?
+					aw869x_builtin_seq(aw869x->effect_id) :
+					(char)aw869x->effect_id + 1);
 			aw869x_haptic_set_wav_seq(aw869x, 0x01, 0x00);
 			aw869x_haptic_set_wav_loop(aw869x, 0x00, 0x00);
 			aw869x_haptic_play_mode(aw869x, AW869X_HAPTIC_RAM_MODE);
-			if (aw869x->info.bst_vol_ram <= AW869X_MAX_BST_VO)
+			if (!aw869x->builtin_effects &&
+			    aw869x->info.bst_vol_ram <= AW869X_MAX_BST_VO)
 				aw869x_haptic_set_bst_vol(
 					aw869x, aw869x->info.bst_vol_ram);
 			else
@@ -2425,7 +2471,10 @@ static void aw869x_vibrator_work_routine(struct work_struct *work)
 			aw869x_haptic_play_effect_seq(aw869x, true);
 		} else if (aw869x->activate_mode ==
 			   AW869X_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {
-			aw869x->level = 0x80;
+			if (aw869x->builtin_effects)
+				aw869x_haptic_effect_strength(aw869x);
+			else
+				aw869x->level = 0x80;
 			aw869x_haptic_ram_vbat_comp(aw869x, true);
 			aw869x_haptic_play_effect_seq(aw869x, true);
 			hrtimer_start(
@@ -2905,6 +2954,17 @@ int aw869x_parse_dt(struct device *dev, struct aw869x *aw869x,
 		effect->brake_pattern_length = tmp;
 	}
 
+	if (!aw869x->effects_count &&
+	    (of_device_is_compatible(np, "awinic,haptic_hv_r") ||
+	     of_device_is_compatible(np, "awinic,haptic_hv_l"))) {
+		aw869x->builtin_effects = true;
+		aw869x->effects_count = AW869X_TB9707F_EFFECTS;
+		aw869x->info.effect_id_boundary = AW869X_TB9707F_LOOP_SEQ - 1;
+		aw869x->info.effect_max = AW869X_TB9707F_LOOP_SEQ - 1;
+		/* the waveforms stock uses with these motors */
+		awinic_ram_name = "haptic_ram.bin";
+	}
+
 	aw_info("bst_vol_default: 0x%x\n", aw869x->info.bst_vol_default);
 	aw_info("bst_vol_ram: 0x%x\n", aw869x->info.bst_vol_ram);
 	aw_info("bst_vol_rtp: 0x%x\n", aw869x->info.bst_vol_rtp);
@@ -2975,6 +3035,15 @@ int aw869x_haptics_upload_effect(struct input_dev *dev,
 		aw869x->duration = effect->replay.length;
 		aw869x->activate_mode = AW869X_HAPTIC_ACTIVATE_RAM_LOOP_MODE;
 		aw869x->effect_id = aw869x->info.effect_id_boundary;
+		if (aw869x->builtin_effects) {
+			play->vmax_mv = effect->u.constant.level;
+			/* too short for the loop to build up: a click */
+			if (aw869x->duration <= AW869X_TB9707F_SHORT_MS) {
+				aw869x->activate_mode =
+					AW869X_HAPTIC_ACTIVATE_RAM_MODE;
+				aw869x->effect_id = 0;
+			}
+		}
 
 	} else if (aw869x->effect_type == FF_PERIODIC) {
 		if (aw869x->effects_count == 0) {
@@ -2993,6 +3062,21 @@ int aw869x_haptics_upload_effect(struct input_dev *dev,
 		aw_dbg("%s: aw869x->effect_id =%d\n", __func__,
 		       aw869x->effect_id);
 		play->vmax_mv = effect->u.periodic.magnitude; /*vmax level*/
+
+		if (aw869x->builtin_effects) {
+			if (aw869x->effect_id < 0 ||
+			    aw869x->effect_id >= AW869X_TB9707F_EFFECTS) {
+				aw869x->effect_id = 0;
+				mutex_unlock(&aw869x->lock);
+				return -EINVAL;
+			}
+			aw869x->is_custom_wave = 0;
+			aw869x->activate_mode = AW869X_HAPTIC_ACTIVATE_RAM_MODE;
+			data[1] = 0;
+			data[2] = aw869x_wave_ms[
+				aw869x_builtin_seq(aw869x->effect_id) - 1];
+			goto copy_length;
+		}
 
 		if (aw869x->effect_id < 0 ||
 		    aw869x->effect_id > aw869x->info.effect_max) {
@@ -3040,6 +3124,7 @@ int aw869x_haptics_upload_effect(struct input_dev *dev,
 			rb_init();
 		}
 
+copy_length:
 		if (copy_to_user(effect->u.periodic.custom_data, data,
 				 sizeof(s16) * CUSTOM_DATA_LEN)) {
 			mutex_unlock(&aw869x->lock);
@@ -3077,7 +3162,8 @@ int aw869x_haptics_playback(struct input_dev *dev, int effect_id, int val)
 	hrtimer_cancel(&aw869x->timer);
 
 	if (aw869x->effect_type == FF_CONSTANT &&
-	    aw869x->activate_mode == AW869X_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {
+	    (aw869x->activate_mode == AW869X_HAPTIC_ACTIVATE_RAM_LOOP_MODE ||
+	     aw869x->activate_mode == AW869X_HAPTIC_ACTIVATE_RAM_MODE)) {
 		aw_dbg("%s: enter cont_mode\n", __func__);
 		/* schedule_work(&aw869x->vibrator_work); */
 		queue_work(aw869x->work_queue, &aw869x->vibrator_work);
@@ -3126,15 +3212,7 @@ void aw869x_haptics_set_gain_work_routine(struct work_struct *work)
 	struct aw869x *aw869x =
 		container_of(work, struct aw869x, set_gain_work);
 
-	if (aw869x->new_gain >= 0x7FFF)
-		aw869x->level = 0x80; /*128 */
-	else if (aw869x->new_gain <= 0x3FFF)
-		aw869x->level = 0x1E; /*30 */
-	else
-		aw869x->level = (aw869x->new_gain - 16383) / 128;
-
-	if (aw869x->level < 0x1E)
-		aw869x->level = 0x1E; /*30 */
+	aw869x->level = aw869x_magnitude_to_level(aw869x, aw869x->new_gain);
 	aw_info("%s: set_gain queue work, new_gain = %x level = %x\n", __func__,
 		aw869x->new_gain, aw869x->level);
 
