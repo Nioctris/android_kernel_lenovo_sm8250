@@ -2007,8 +2007,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 			goto err_pen_input_dev_alloc_failed;
 		}
 
-		/* WGP pen firmware reports the pen axes at 8x the touch grid. */
-		pen_scale_n = ts->wgp_stylus ? 8 : NVT_SUPER_RESOLUTION_N;
+		/*
+		 * WGP pen firmware reports the pen axes at 2x the touch grid,
+		 * as in the stock TB-9707F kernel (Xiaomi's is 8x).
+		 */
+		pen_scale_n = ts->wgp_stylus ? 2 : NVT_SUPER_RESOLUTION_N;
 
 		//---set pen input device info.---
 		ts->pen_input_dev->evbit[0] = BIT_MASK(EV_SYN) | BIT_MASK(EV_KEY) | BIT_MASK(EV_ABS);
