@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/*
+ * The NB7VPQ904M between the QMP PHY and the Type-C port also routes DP AUX
+ * to the SBU pins. The stock overlay describes it without set-aux-enable, so
+ * the driver never sets its AUX switch for the plug orientation, AUX times
+ * out and most monitors stay dark. This node merges with the overlay's.
+ */
+&qupv3_se4_i2c {
+	redriver@19 {
+		reg = <0x19>;
+		set-aux-enable;
+	};
+};
